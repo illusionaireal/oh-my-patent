@@ -1958,11 +1958,11 @@ var require_saxes = __commonJS({
 });
 
 // src/runtime/entry.ts
-import { readFileSync as readFileSync7 } from "node:fs";
+import { readFileSync as readFileSync8 } from "node:fs";
 import { resolve as resolve6 } from "node:path";
 
 // src/runtime/operations.ts
-import { existsSync as existsSync5, readFileSync as readFileSync6, readdirSync as readdirSync2, mkdtempSync, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3, rmSync } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync7, readdirSync as readdirSync2, mkdtempSync, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join6, resolve as resolve5, win32, posix } from "node:path";
 
@@ -2030,6 +2030,7 @@ function validateState(state) {
   }
   const s = state;
   if (s.schema_version !== void 0 && s.schema_version !== 1) errors.push("Unsupported schema_version");
+  if (s.quality_gate !== void 0 && s.quality_gate !== true) errors.push("Invalid quality gate");
   if (s.schema_version === 1 && (!Number.isSafeInteger(s.revision) || s.revision < 0)) errors.push("Invalid revision");
   if (s.schema_version === 1 && s.project?.path !== ".") errors.push("Versioned project.path must be relative root");
   if (s.schema_version === 1) {
@@ -2332,6 +2333,79 @@ var ProjectStore = class {
   }
 };
 
+// src/core/quality.ts
+import { readFileSync as readFileSync2 } from "node:fs";
+var REVIEW = "references/quality.json";
+function fields(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ProjectError("INVALID_INPUT", "Expected quality object");
+  return value;
+}
+function label(value, key) {
+  if (typeof value !== "string" || !value.trim()) throw new ProjectError("INVALID_INPUT", "Missing " + key);
+  return value.trim();
+}
+function amount(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new ProjectError("INVALID_INPUT", "Expected finite nonnegative amount");
+  return value;
+}
+function checkQuality(root) {
+  const inputs = {};
+  const issues = [];
+  let redesign = false;
+  function load2(name) {
+    const bytes = readFileSync2(projectFile(root, name));
+    inputs[name] = digest(bytes);
+    return bytes.toString("utf8");
+  }
+  const draft = load2("MAIN.md");
+  const review = fields(JSON.parse(load2(REVIEW)));
+  if (review.version !== 1) throw new ProjectError("INVALID_INPUT", "Expected quality version 1");
+  if (review.draft_sha256 !== inputs["MAIN.md"]) issues.push("STALE_DRAFT");
+  if (!Array.isArray(review.checks) || !review.checks.length) throw new ProjectError("INVALID_INPUT", "Provide at least one quality check");
+  if (!Array.isArray(review.blockers)) throw new ProjectError("INVALID_INPUT", "Declare outstanding blockers");
+  for (const blocker of review.blockers) issues.push("OPEN: " + label(blocker, "blocker"));
+  for (const item of review.checks) {
+    const check = fields(item);
+    const claim = label(check.claim, "claim");
+    const issue = (code) => {
+      issues.push(code + ": " + claim);
+    };
+    if (!draft.includes(claim)) issue("CLAIM_NOT_FOUND");
+    label(check.alternative, "simpler alternative");
+    label(check.removal, "effect of removal");
+    if (check.evidence === "pending") {
+      issue("MISSING_EVIDENCE");
+      continue;
+    }
+    if (!["measured", "derived"].includes(String(check.evidence)) || typeof check.evidence !== "string") {
+      throw new ProjectError("INVALID_INPUT", "Evidence must be measured, derived or pending");
+    }
+    const file = label(check.file, "evidence file");
+    if (!/^references\/[\w-]+\.(md|txt|csv|json)$/.test(file) || file === REVIEW) {
+      throw new ProjectError("INVALID_INPUT", "Use a separate local evidence file in references/");
+    }
+    if (!load2(file).trim() || check.sha256 !== inputs[file]) issue("STALE_EVIDENCE");
+    if (check.kind === "qualitative") {
+      label(check.reason, "qualitative justification");
+      continue;
+    }
+    if (check.kind !== "lower" && check.kind !== "higher" && check.kind !== "ceiling") {
+      throw new ProjectError("INVALID_INPUT", "Expected lower, higher, ceiling or qualitative");
+    }
+    label(check.unit, "unit");
+    const parts = fields(check.parts);
+    if (!Object.keys(parts).length) throw new ProjectError("INVALID_INPUT", "Missing additive components");
+    const total = amount(Object.values(parts).map(amount).reduce((a, b) => a + b, 0));
+    const reference = amount(check.reference);
+    if (check.kind === "lower" ? total >= reference : check.kind === "higher" ? total <= reference : total > reference) {
+      issue("FAILED_" + check.kind.toUpperCase() + " (" + total + " vs " + reference + ")");
+      redesign = true;
+    }
+  }
+  const stale = issues.some((i) => /^(STALE_|CLAIM_NOT_FOUND)/.test(i));
+  return { status: redesign && !stale ? "redesign" : issues.length ? "revise" : "pass", issues, inputs };
+}
+
 // src/core/workflow.ts
 var VALID_TRANSITIONS = {
   ["INIT" /* INIT */]: ["RESEARCH" /* RESEARCH */],
@@ -2340,9 +2414,9 @@ var VALID_TRANSITIONS = {
   ["BRAINSTORM_R2" /* BRAINSTORM_R2 */]: ["DRAFT" /* DRAFT */],
   ["DRAFT" /* DRAFT */]: ["DIAGRAM_DRAFT" /* DIAGRAM_DRAFT */],
   ["DIAGRAM_DRAFT" /* DIAGRAM_DRAFT */]: ["QA_LOOP" /* QA_LOOP */],
-  ["QA_LOOP" /* QA_LOOP */]: ["FINAL_REVIEW" /* FINAL_REVIEW */, "DRAFT" /* DRAFT */],
-  ["FINAL_REVIEW" /* FINAL_REVIEW */]: ["DIAGRAM_FINAL" /* DIAGRAM_FINAL */, "QA_LOOP" /* QA_LOOP */],
-  ["DIAGRAM_FINAL" /* DIAGRAM_FINAL */]: ["DONE" /* DONE */],
+  ["QA_LOOP" /* QA_LOOP */]: ["FINAL_REVIEW" /* FINAL_REVIEW */, "DRAFT" /* DRAFT */, "BRAINSTORM_R1" /* BRAINSTORM_R1 */],
+  ["FINAL_REVIEW" /* FINAL_REVIEW */]: ["DIAGRAM_FINAL" /* DIAGRAM_FINAL */, "QA_LOOP" /* QA_LOOP */, "BRAINSTORM_R1" /* BRAINSTORM_R1 */],
+  ["DIAGRAM_FINAL" /* DIAGRAM_FINAL */]: ["DONE" /* DONE */, "QA_LOOP" /* QA_LOOP */],
   ["DONE" /* DONE */]: []
 };
 var WorkflowMachine = class _WorkflowMachine {
@@ -2363,10 +2437,8 @@ var WorkflowMachine = class _WorkflowMachine {
       );
     }
     this.completed.add(this.current);
+    for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) this.completed.delete(stage);
     this.current = target;
-    if (this.completed.has(target)) {
-      this.completed.delete(target);
-    }
   }
   isCompleted(stage) {
     return this.completed.has(stage);
@@ -2398,7 +2470,7 @@ var WorkflowMachine = class _WorkflowMachine {
 };
 
 // src/core/project-config.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync2, readFileSync as readFileSync3 } from "node:fs";
 var DEFAULT_PROJECT_CONFIG = {
   jurisdiction: "CN",
   projectDir: "projects",
@@ -2409,7 +2481,7 @@ var DEFAULT_PROJECT_CONFIG = {
 function effectiveConfig(workspace, project, options) {
   const config = structuredClone(DEFAULT_PROJECT_CONFIG);
   const layers = [];
-  for (const file of [workspace ? projectFile(workspace, ".oh-my-patent/config.json") : void 0, projectFile(project, ".patent/config.json")]) if (file && existsSync2(file)) layers.push(JSON.parse(readFileSync2(file, "utf8")));
+  for (const file of [workspace ? projectFile(workspace, ".oh-my-patent/config.json") : void 0, projectFile(project, ".patent/config.json")]) if (file && existsSync2(file)) layers.push(JSON.parse(readFileSync3(file, "utf8")));
   layers.push(Object.fromEntries(Object.entries(options).filter(([key]) => Object.prototype.hasOwnProperty.call(DEFAULT_PROJECT_CONFIG, key))));
   for (const layer of layers) {
     if (!layer || typeof layer !== "object" || Array.isArray(layer)) throw new ProjectError("INVALID_INPUT", "Configuration must be an object");
@@ -2505,12 +2577,12 @@ import { promises as fs } from "fs";
 import * as path2 from "path";
 
 // src/core/legacy-write-guard.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
 import { join as join3, dirname as dirname3, resolve as resolve3 } from "node:path";
 function assertLegacyWriter(root) {
   const file = join3(root, ".patent/state.json");
   if (existsSync3(join3(root, ".patent/write.lock"))) throw new ProjectError("LOCKED", "Project is being written");
-  if (existsSync3(file) && JSON.parse(readFileSync3(file, "utf8")).schema_version !== void 0) throw new ProjectError("INVALID_STATE", "Versioned projects require the Skill runtime JSON interface (oh-my-patent runtime --input request.json)");
+  if (existsSync3(file) && JSON.parse(readFileSync4(file, "utf8")).schema_version !== void 0) throw new ProjectError("INVALID_STATE", "Versioned projects require the Skill runtime JSON interface (oh-my-patent runtime --input request.json)");
 }
 
 // src/core/path-constants.ts
@@ -2825,12 +2897,12 @@ async function restoreInnovation(projectPath, nodeId, innovationId) {
 }
 
 // src/runtime/figure-selection.ts
-import { existsSync as existsSync4, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync4, readFileSync as readFileSync6 } from "node:fs";
 import { resolve as resolve4 } from "node:path";
 
 // src/core/figures.ts
 var import_saxes = __toESM(require_saxes(), 1);
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 
 // src/core/figure-selection.ts
 var FIGURE_BACKENDS = ["svg", "mermaid", "plantuml", "imagegen"];
@@ -3024,12 +3096,12 @@ function validateSvg(source) {
 function inspectFigure(root, id) {
   if (!ID.test(id)) throw new ProjectError("INVALID_INPUT", "Invalid figure ID");
   const base = `figures/${id}`;
-  const spec = readFileSync4(projectFile(root, `${base}/figure-spec.json`), "utf8");
+  const spec = readFileSync5(projectFile(root, `${base}/figure-spec.json`), "utf8");
   validateFigureSpec(JSON.parse(spec));
-  const p = JSON.parse(readFileSync4(projectFile(root, `${base}/provenance.json`), "utf8"));
-  const selection = p.selection_path ? readFileSync4(projectFile(root, p.selection_path), "utf8") : void 0;
+  const p = JSON.parse(readFileSync5(projectFile(root, `${base}/provenance.json`), "utf8"));
+  const selection = p.selection_path ? readFileSync5(projectFile(root, p.selection_path), "utf8") : void 0;
   const selectionCurrent = selection === void 0 || (p.selection_review_digest ? selectionReviewDigest(JSON.parse(selection)) === p.selection_review_digest : digest(selection) === p.selection_digest);
-  const current = digest(spec) === p.spec_digest && digest(readFileSync4(projectFile(root, p.result_path))) === p.result_digest && digest(readFileSync4(projectFile(root, "MAIN.md"))) === p.main_digest && selectionCurrent && (!p.source_path || digest(readFileSync4(projectFile(root, p.source_path))) === p.source_digest);
+  const current = digest(spec) === p.spec_digest && digest(readFileSync5(projectFile(root, p.result_path))) === p.result_digest && digest(readFileSync5(projectFile(root, "MAIN.md"))) === p.main_digest && selectionCurrent && (!p.source_path || digest(readFileSync5(projectFile(root, p.source_path))) === p.source_digest);
   return { ...p, review: current ? p.review : { ...p.review, status: "pending" }, review_current: current };
 }
 
@@ -3040,21 +3112,21 @@ function requiredInput(expected, path4) {
 }
 function load(root, params, expected) {
   if (typeof params.spec_path !== "string") throw new ProjectError("INVALID_INPUT", "spec_path required");
-  const specText = readFileSync5(projectFile(root, params.spec_path), "utf8");
+  const specText = readFileSync6(projectFile(root, params.spec_path), "utf8");
   const spec = validateFigureSpec(JSON.parse(specText));
   const base = `figures/${spec.figure_id}`;
   if (params.spec_path !== `${base}/figure-spec.json`) throw new ProjectError("INVALID_INPUT", "Use the canonical figure specification path");
   const snapshotPath = `${base}/registered-spec.json`;
   if (existsSync4(projectFile(root, snapshotPath))) {
-    const old = validateFigureSpec(JSON.parse(readFileSync5(projectFile(root, snapshotPath), "utf8")));
+    const old = validateFigureSpec(JSON.parse(readFileSync6(projectFile(root, snapshotPath), "utf8")));
     for (const part of spec.parts) if (old.parts.some((p) => p.id === part.id && p.number !== part.number)) throw new ProjectError("INVALID_INPUT", "Existing part numbers must remain stable");
   }
-  const capabilitiesText = readFileSync5(projectFile(root, CAPABILITIES_PATH), "utf8");
+  const capabilitiesText = readFileSync6(projectFile(root, CAPABILITIES_PATH), "utf8");
   const capabilities = validateFigureCapabilities(JSON.parse(capabilitiesText));
-  const mainDigest = digest(readFileSync5(projectFile(root, "MAIN.md")));
+  const mainDigest = digest(readFileSync6(projectFile(root, "MAIN.md")));
   const config = effectiveConfig(typeof params.workspace === "string" ? resolve4(params.workspace) : void 0, root, params);
   const choicePath = `${base}/selection.json`, offerPath = `${base}/choice-offer.json`;
-  const previous = existsSync4(projectFile(root, choicePath)) ? JSON.parse(readFileSync5(projectFile(root, choicePath), "utf8")) : void 0;
+  const previous = existsSync4(projectFile(root, choicePath)) ? JSON.parse(readFileSync6(projectFile(root, choicePath), "utf8")) : void 0;
   if (previous && (previous.schema_version !== 1 || previous.figure_id !== spec.figure_id || previous.status !== "selected" || !["user", "timeout_default", "immediate_default", "failure_default"].includes(previous.source) || !Number.isFinite(Date.parse(previous.selected_at)))) throw new ProjectError("INVALID_INPUT", "Invalid saved figure selection");
   if (expected) {
     if (existsSync4(projectFile(root, offerPath))) requiredInput(expected, offerPath);
@@ -3074,7 +3146,7 @@ function figurePlan(root, params) {
 }
 function figureSelectionMutation(root, operation, params, expected) {
   const data = load(root, params, expected);
-  const pending = existsSync4(projectFile(root, data.offerPath)) ? JSON.parse(readFileSync5(projectFile(root, data.offerPath), "utf8")) : void 0;
+  const pending = existsSync4(projectFile(root, data.offerPath)) ? JSON.parse(readFileSync6(projectFile(root, data.offerPath), "utf8")) : void 0;
   if (operation === "figure.offer") {
     const offer = offerFigure(data.plan, Date.now(), pending);
     return { files: { [data.offerPath]: json(offer) }, data: { offer, plan: data.plan } };
@@ -3106,17 +3178,17 @@ function fallback(root, params, expected, data) {
   const path4 = `${data.base}/render-failure.json`;
   if (params.failure_path !== path4) throw new ProjectError("INVALID_INPUT", "Use the canonical render-failure.json path");
   requiredInput(expected, path4);
-  const failure = JSON.parse(readFileSync5(projectFile(root, path4), "utf8"));
+  const failure = JSON.parse(readFileSync6(projectFile(root, path4), "utf8"));
   if (!failure || typeof failure !== "object" || Array.isArray(failure)) throw new ProjectError("INVALID_INPUT", "Local failure evidence must be an object");
   const start = Date.parse(failure.started_at), end = Date.parse(failure.finished_at), deadline = Date.parse(failure.deadline_at);
-  if (failure.schema_version !== 1 || failure.figure_id !== selected.figure_id || failure.backend !== selected.backend || failure.selection_digest !== digest(readFileSync5(projectFile(root, data.choicePath))) || failure.spec_digest !== selected.spec_digest || failure.main_digest !== selected.main_digest || failure.execution !== "local" || failure.tool !== data.capabilities.backends[selected.backend].tool || typeof failure.evidence !== "string" || !failure.evidence.trim() || !["failed", "timeout"].includes(failure.outcome) || !Number.isFinite(start) || !Number.isFinite(end) || end < start || end > Date.now() || start < Date.parse(selected.revalidated_at ?? selected.selected_at) || deadline !== start + FIGURE_RENDER_TIMEOUT_MS || failure.outcome === "timeout" && end < deadline) throw new ProjectError("INVALID_INPUT", "Record the actual local failure with current input/choice hashes and a 60-second deadline");
+  if (failure.schema_version !== 1 || failure.figure_id !== selected.figure_id || failure.backend !== selected.backend || failure.selection_digest !== digest(readFileSync6(projectFile(root, data.choicePath))) || failure.spec_digest !== selected.spec_digest || failure.main_digest !== selected.main_digest || failure.execution !== "local" || failure.tool !== data.capabilities.backends[selected.backend].tool || typeof failure.evidence !== "string" || !failure.evidence.trim() || !["failed", "timeout"].includes(failure.outcome) || !Number.isFinite(start) || !Number.isFinite(end) || end < start || end > Date.now() || start < Date.parse(selected.revalidated_at ?? selected.selected_at) || deadline !== start + FIGURE_RENDER_TIMEOUT_MS || failure.outcome === "timeout" && end < deadline) throw new ProjectError("INVALID_INPUT", "Record the actual local failure with current input/choice hashes and a 60-second deadline");
   const choice = chooseFigure(data.plan, data.capabilities, "user", "svg", "system fallback");
   return {
     ...choice,
     source: "failure_default",
     decision_reference: null,
     failure_reference: path4,
-    failure_digest: digest(readFileSync5(projectFile(root, path4))),
+    failure_digest: digest(readFileSync6(projectFile(root, path4))),
     reasons: [...choice.reasons, `Local ${selected.backend} ${failure.outcome}; one direct SVG fallback, no automatic retries`]
   };
 }
@@ -3137,7 +3209,7 @@ function string(value, name) {
   return value;
 }
 function readJson(root, name) {
-  return JSON.parse(readFileSync6(projectFile(root, name), "utf8"));
+  return JSON.parse(readFileSync7(projectFile(root, name), "utf8"));
 }
 function tree(root, relative2) {
   const result = /* @__PURE__ */ Object.create(null);
@@ -3147,7 +3219,7 @@ function tree(root, relative2) {
     const name = `${relative2}/${entry.name}`;
     projectFile(root, name);
     if (entry.isDirectory()) Object.assign(result, tree(root, name));
-    else result[name] = readFileSync6(projectFile(root, name), "utf8");
+    else result[name] = readFileSync7(projectFile(root, name), "utf8");
   }
   return result;
 }
@@ -3228,19 +3300,20 @@ async function runOperation(request) {
   const root = resolve5(string(request.project, "project"));
   const params = request.params ?? {};
   if (request.operation === "project.inspect") return inspectProject(root);
-  if (["project.validate", "workflow.inspect", "figure.inspect", "figure.plan", "path.query"].includes(request.operation)) {
+  if (["quality.check", "project.validate", "workflow.inspect", "figure.inspect", "figure.plan", "path.query"].includes(request.operation)) {
     const inspected = inspectProject(root);
     const coordination = inspected.coordination;
     if (coordination.locked || coordination.recovery_required) throw new ProjectError("RECOVERY_REQUIRED", "Inspect owner/recover the interrupted transaction before reading formal artifacts");
     requireCurrentState(inspected.state);
   }
+  if (request.operation === "quality.check") return checkQuality(root);
   if (request.operation === "project.validate" || request.operation === "workflow.inspect") {
     const current = inspectProject(root);
     requireCurrentState(current.state);
     return current;
   }
   if (request.operation === "figure.validateSpec") return validateFigureSpec(params.spec);
-  if (request.operation === "figure.validateSvg") return validateSvg(readFileSync6(projectFile(root, string(params.path, "path")), "utf8"));
+  if (request.operation === "figure.validateSvg") return validateSvg(readFileSync7(projectFile(root, string(params.path, "path")), "utf8"));
   if (request.operation === "figure.plan") return figurePlan(root, params);
   if (request.operation === "figure.inspect") return inspectFigure(root, string(params.figure_id, "figure_id"));
   if (request.operation === "path.query") return { path: await loadPath(root), files: tree(root, ".brainstorm") };
@@ -3265,6 +3338,8 @@ async function runOperation(request) {
       const config = effectiveConfig(typeof params.workspace === "string" ? resolve5(params.workspace) : void 0, root, params);
       const jurisdiction = config.jurisdiction;
       const state = createInitialState({ topic, topicSlug: slug, jurisdiction, projectPath: "." });
+      if (params.quality_gate !== void 0 && typeof params.quality_gate !== "boolean") throw new ProjectError("INVALID_INPUT", "quality_gate must be boolean");
+      if (params.quality_gate) state.quality_gate = true;
       const files2 = {
         ".patent/state.json": json(state),
         ".brainstorm/path.json": json(createInitialPath(slug, topic)),
@@ -3284,8 +3359,8 @@ Evidence and technical details pending.
       if (!request.expected?.state_digest) throw new ProjectError("INVALID_INPUT", "Migration requires the inspected state digest");
       const state = migrate(current, root);
       const paths = migratePathFiles(current, root);
-      const backups = Object.fromEntries(Object.keys(paths).map((name) => [`.patent/backups/${request.operation_id}/${name}`, readFileSync6(projectFile(root, name), "utf8")]));
-      return { files: { ...paths, ...backups, ".patent/state.json": json(state), [`.patent/backups/${request.operation_id}-legacy-state.json`]: readFileSync6(projectFile(root, ".patent/state.json"), "utf8") }, data: { migrated: true, path_files: Object.keys(paths) } };
+      const backups = Object.fromEntries(Object.keys(paths).map((name) => [`.patent/backups/${request.operation_id}/${name}`, readFileSync7(projectFile(root, name), "utf8")]));
+      return { files: { ...paths, ...backups, ".patent/state.json": json(state), [`.patent/backups/${request.operation_id}-legacy-state.json`]: readFileSync7(projectFile(root, ".patent/state.json"), "utf8") }, data: { migrated: true, path_files: Object.keys(paths) } };
     }
     requireCurrentState(current);
     const files = {};
@@ -3302,6 +3377,14 @@ Evidence and technical details pending.
         const file = projectFile(root, name);
         if (!existsSync5(file)) throw new ProjectError("MISSING_FILE", `Missing artifact: ${name}`);
         if (!request.expected?.inputs?.[name]) throw new ProjectError("INVALID_INPUT", "Each artifact needs an expected input digest");
+      }
+      if (current.quality_gate && ["FINAL_REVIEW" /* FINAL_REVIEW */, "DIAGRAM_FINAL" /* DIAGRAM_FINAL */, "DONE" /* DONE */].includes(target)) {
+        const result = checkQuality(root);
+        if (result.status !== "pass") throw new ProjectError("INVALID_STATE", result.status + ": " + result.issues.join("; "));
+        for (const [name, hash] of Object.entries(result.inputs)) {
+          if (request.expected?.inputs?.[name] !== hash) throw new ProjectError("INVALID_INPUT", "Quality input digest required: " + name);
+        }
+        files[`.patent/quality/${request.operation_id}.json`] = json({ target, ...result });
       }
       if (["DRAFT" /* DRAFT */, "DONE" /* DONE */].includes(target) && params.human_decision !== true) throw new ProjectError("INVALID_STATE", "Human innovation selection/final acceptance required");
       if (["DIAGRAM_DRAFT" /* DIAGRAM_DRAFT */, "DIAGRAM_FINAL" /* DIAGRAM_FINAL */].includes(target)) {
@@ -3339,7 +3422,9 @@ Evidence and technical details pending.
       machine.transition(target);
       current.current_stage = target;
       current.stages[completed] = { status: "completed", timestamp: (/* @__PURE__ */ new Date()).toISOString(), artifacts };
-      current.stages[target] = { status: "pending" };
+      for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) {
+        current.stages[stage] = { status: "pending" };
+      }
       data = { current_stage: target };
     } else if (request.operation.startsWith("path.")) {
       const staged = await stagePath(root, async (temp) => {
@@ -3371,7 +3456,7 @@ Evidence and technical details pending.
       data = staged.data;
     } else if (request.operation === "figure.register") {
       const specPath = string(params.spec_path, "spec_path");
-      const specText = readFileSync6(projectFile(root, specPath), "utf8");
+      const specText = readFileSync7(projectFile(root, specPath), "utf8");
       const spec = validateFigureSpec(JSON.parse(specText));
       const base = `figures/${spec.figure_id}`;
       if (specPath !== `${base}/figure-spec.json`) throw new ProjectError("INVALID_INPUT", "Specification must be in its figure directory");
@@ -3379,7 +3464,7 @@ Evidence and technical details pending.
       if (!resultPath.startsWith(`${base}/`)) throw new ProjectError("INVALID_INPUT", "Result must be in its figure directory");
       const extension = resultPath.split(".").pop();
       if (!spec.formats.includes(extension) || resultPath === specPath || ["provenance.json", "registered-spec.json"].some((name) => resultPath === `${base}/${name}`)) throw new ProjectError("INVALID_INPUT", "Result must use a declared image format");
-      const result = readFileSync6(projectFile(root, resultPath));
+      const result = readFileSync7(projectFile(root, resultPath));
       if (resultPath.endsWith(".svg")) validateSvg(result.toString("utf8"));
       else if (spec.backend === "svg") throw new ProjectError("INVALID_INPUT", "SVG backend requires SVG result");
       for (const name of [specPath, resultPath, "MAIN.md"]) if (!request.expected?.inputs?.[name]) throw new ProjectError("INVALID_INPUT", `Expected input digest required: ${name}`);
@@ -3398,9 +3483,9 @@ Evidence and technical details pending.
         figure_id: spec.figure_id,
         spec_digest: digest(specText),
         result_digest: digest(result),
-        main_digest: digest(readFileSync6(projectFile(root, "MAIN.md"))),
+        main_digest: digest(readFileSync7(projectFile(root, "MAIN.md"))),
         selection_path: `${base}/selection.json`,
-        selection_digest: digest(readFileSync6(projectFile(root, `${base}/selection.json`))),
+        selection_digest: digest(readFileSync7(projectFile(root, `${base}/selection.json`))),
         selection_review_digest: selectionReviewDigest(selection),
         result_path: resultPath,
         backend: spec.backend,
@@ -3416,7 +3501,7 @@ Evidence and technical details pending.
         for (const ref of [provenance.consent_reference, provenance.disclosure_reference, payloadPath]) if (!request.expected?.inputs?.[ref]) throw new ProjectError("INVALID_INPUT", "Disclosure evidence needs expected input digests");
         const consent = readJson(root, provenance.consent_reference);
         const event = readJson(root, provenance.disclosure_reference);
-        const payloadDigest = digest(readFileSync6(projectFile(root, payloadPath)));
+        const payloadDigest = digest(readFileSync7(projectFile(root, payloadPath)));
         if (!consent || !event || consent.content_digest !== payloadDigest || event.content_digest !== payloadDigest || consent.id !== event.consent_id || consent.operation_id !== event.operation_id || consent.tool !== provenance.tool || event.tool !== provenance.tool || consent.recipient !== event.recipient || consent.purpose !== event.purpose || !consent.approval_reference || consent.reuse !== "one_operation" || event.outcome !== "acknowledged" || !(Date.parse(String(event.time)) >= Date.parse(String(consent.approved_at))) || !(Date.parse(String(event.time)) <= Date.parse(String(consent.expires_at)))) throw new ProjectError("DISCLOSURE_DENIED", "Remote figure generation requires matching approved payload and acknowledged disclosure evidence");
         const recipient = new URL(string(consent.recipient, "recipient"));
         if (!["https:", "http:"].includes(recipient.protocol) || recipient.username || recipient.password || recipient.search || recipient.hash) throw new ProjectError("INVALID_INPUT", "Invalid disclosure recipient");
@@ -3427,7 +3512,7 @@ Evidence and technical details pending.
       if (typeof params.source_path === "string") {
         if (!params.source_path.startsWith(`${base}/`) || !request.expected?.inputs?.[params.source_path]) throw new ProjectError("INVALID_INPUT", "Source must be in figure directory with expected digest");
         provenance.source_path = params.source_path;
-        provenance.source_digest = digest(readFileSync6(projectFile(root, params.source_path)));
+        provenance.source_digest = digest(readFileSync7(projectFile(root, params.source_path)));
       }
       files[`${base}/provenance.json`] = json(provenance);
       files[`${base}/registered-spec.json`] = specText;
@@ -3444,8 +3529,8 @@ async function runRuntime(argv, workspaceDir) {
     if (Number(process.versions.node.split(".")[0]) < 22) throw new ProjectError("MISSING_CAPABILITY", "Node.js 22 or newer is required");
     let request;
     if (argv.length === 1 && ["--version", "--doctor"].includes(argv[0])) request = { interface_version: 1, operation: argv[0].slice(2) };
-    else if (argv.length === 0) request = JSON.parse(readFileSync7(0, "utf8").replace(/^\uFEFF/, ""));
-    else if (argv.length === 2 && argv[0] === "--input") request = JSON.parse(readFileSync7(argv[1], "utf8").replace(/^\uFEFF/, ""));
+    else if (argv.length === 0) request = JSON.parse(readFileSync8(0, "utf8").replace(/^\uFEFF/, ""));
+    else if (argv.length === 2 && argv[0] === "--input") request = JSON.parse(readFileSync8(argv[1], "utf8").replace(/^\uFEFF/, ""));
     else throw new ProjectError("INVALID_INPUT", "Use stdin, --input <JSON file>, --version or --doctor");
     if (workspaceDir && request.project) {
       request.project = resolve6(workspaceDir, request.project);

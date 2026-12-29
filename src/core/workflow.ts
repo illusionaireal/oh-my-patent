@@ -25,9 +25,9 @@ const VALID_TRANSITIONS: Record<WorkflowStage, WorkflowStage[]> = {
   [WorkflowStage.BRAINSTORM_R2]: [WorkflowStage.DRAFT],
   [WorkflowStage.DRAFT]: [WorkflowStage.DIAGRAM_DRAFT],
   [WorkflowStage.DIAGRAM_DRAFT]: [WorkflowStage.QA_LOOP],
-  [WorkflowStage.QA_LOOP]: [WorkflowStage.FINAL_REVIEW, WorkflowStage.DRAFT],
-  [WorkflowStage.FINAL_REVIEW]: [WorkflowStage.DIAGRAM_FINAL, WorkflowStage.QA_LOOP],
-  [WorkflowStage.DIAGRAM_FINAL]: [WorkflowStage.DONE],
+  [WorkflowStage.QA_LOOP]: [WorkflowStage.FINAL_REVIEW, WorkflowStage.DRAFT, WorkflowStage.BRAINSTORM_R1],
+  [WorkflowStage.FINAL_REVIEW]: [WorkflowStage.DIAGRAM_FINAL, WorkflowStage.QA_LOOP, WorkflowStage.BRAINSTORM_R1],
+  [WorkflowStage.DIAGRAM_FINAL]: [WorkflowStage.DONE, WorkflowStage.QA_LOOP],
   [WorkflowStage.DONE]: []
 };
 
@@ -50,10 +50,8 @@ export class WorkflowMachine {
       );
     }
     this.completed.add(this.current);
+    for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) this.completed.delete(stage);
     this.current = target;
-    if (this.completed.has(target)) {
-      this.completed.delete(target);
-    }
   }
 
   isCompleted(stage: WorkflowStage): boolean {

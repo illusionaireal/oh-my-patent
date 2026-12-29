@@ -199,3 +199,24 @@ Archimedes 会引导你收集材料、发展创新点、撰写交底书并完成
 采用 [MIT 许可证](./LICENSE)。
 
 *With thanks to the* [*LINUX DO Community*](https://linux.do/)
+
+## 技术效果复核
+
+新建完整交底项目时，编排器应在 `project.create` 的 params 中设置
+`"quality_gate": true`。旧项目和省略此字段的直接 API 调用保留原行为。
+在 QA 时按[技术复核格式](src/skills/quality-gate/SKILL.md#technical-review-runtime-interface-1)
+保存 `references/quality.json` 和本地证据。将如下请求保存到项目外的 check.json，
+从工作区执行 `oh-my-patent runtime --input check.json`。
+
+```json
+{"interface_version":1,"operation":"quality.check","project":"projects/01-demo"}
+```
+
+检查返回的 data.status。revise 表示需要补证或修订，redesign 表示申报数据与
+目标冲突，可回到 BRAINSTORM_R1 重新选型。pass 仅说明已申报的检查通过。
+启用后，进入 FINAL_REVIEW、DIAGRAM_FINAL 和 DONE 都要重新核对正文与证据，
+将最新 data.inputs 合入 workflow.advance 的 expected.inputs。人工验收仍然必需。
+
+开发者执行 `npm run build && node scripts/benchmark-quality.mjs` 可复现八组
+合成对照。正文结构相同，变化的是申报的耗时、内存与证据状态。此实验只评估
+规则判定，不衡量模型生成质量。评审人仍须识别遗漏的成本、核实来源与对照条件。

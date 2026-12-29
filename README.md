@@ -209,3 +209,12 @@ Contributions are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md) or
 Licensed under [MIT](./LICENSE).
 
 *With thanks to the* [*LINUX DO Community*](https://linux.do/)
+
+## Technical evidence checks
+
+For new full disclosures the orchestrator requests `quality_gate: true` in
+`project.create` params. Existing projects and direct calls omitting that flag
+retain their prior behavior. See the [review format and runtime example](src/skills/quality-gate/SKILL.md#technical-review-runtime-interface-1).
+Run `npm run build && node scripts/benchmark-quality.mjs` for synthetic regression
+cases comparing heading scores with explicit evidence checks. These test rule
+behavior only. Reviewers must still check omissions and evidence authenticity.
