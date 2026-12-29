@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { assertReleaseFiles } from './release-boundary.mjs';
 import { standalonePublishPlan } from './standalone-skill-package.mjs';
 import { pathToFileURL } from 'node:url';
 const artifacts = resolve('release-artifacts');
@@ -17,6 +18,7 @@ function verifyFolder(folder, extras = []) {
   const bytes = readFileSync(join(folder,'scripts/manifest.json'));
   if (sha(bytes) !== manifest.skill_manifest_digest) throw new Error('Skill manifest differs from release');
   const skill = JSON.parse(bytes), names = walk(folder);
+  assertReleaseFiles(names);
   if (skill.package_version !== manifest.version || names.filter(n=>n.endsWith('SKILL.md')).length !== 1 || JSON.stringify(names) !== JSON.stringify([...Object.keys(skill.files),'scripts/manifest.json',...extras].sort())) throw new Error('Invalid Skill inventory/version');
   for (const [name,hash] of Object.entries(skill.files)) if (sha(readFileSync(join(folder,name))) !== hash) throw new Error(`Invalid packaged resource: ${name}`);
   return names.length;
@@ -33,6 +35,7 @@ try {
   // Windows tar can misencode Unicode argv paths. Keep the Unicode/space relocation
   // check: Node sets cwd, while tar reads the gzip bytes from stdin using ASCII args.
   execFileSync('tar',['-xzf','-'],{cwd:root,input:readFileSync(join(artifacts,tarName))});
+  assertReleaseFiles(walk(join(root,'package')));
   const tarCount=verifyFolder(join(root,'package/skills/oh-my-patent'));
   for (const name of ['package.json','plugin.jsonc']) if(JSON.parse(readFileSync(join(root,'package',name),'utf8')).version !== manifest.version) throw new Error(`Version mismatch: ${name}`);
   const plugin = JSON.parse(readFileSync(join(root, 'package/plugin.jsonc'), 'utf8'));

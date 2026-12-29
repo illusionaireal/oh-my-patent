@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve, win32, posix } from 'node:path';
 import { createInitialState, validateState, type PatentState } from '../core/state.js';
 import { ProjectStore, ProjectError, digest, inspectProject, json, projectFile, requireCurrentState, type Mutation, type WritePlan } from '../core/project-store.js';
-import { WorkflowMachine, WorkflowStage } from '../core/workflow.js';
+import { checkQuality, recordQuality, REVIEW } from '../core/quality.js';
+import { WorkflowMachine, WorkflowStage, WORKFLOW_STAGE_ORDER } from '../core/workflow.js';
 import { effectiveConfig } from '../core/project-config.js';
 import { createInitialPath, createInitialNode, isValidBrainstormNode } from '../core/brainstorm-path.js';
 import { loadPath, loadNode, savePath, saveNode, saveInnovationSnapshot } from '../core/path-persistence.js';
@@ -101,12 +102,13 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
   const root = resolve(string(request.project, 'project'));
   const params = request.params ?? {};
   if (request.operation === 'project.inspect') return inspectProject(root);
-  if (['project.validate', 'workflow.inspect', 'figure.inspect', 'figure.plan', 'path.query'].includes(request.operation)) {
+  if (['quality.check', 'project.validate', 'workflow.inspect', 'figure.inspect', 'figure.plan', 'path.query'].includes(request.operation)) {
     const inspected = inspectProject(root);
     const coordination = inspected.coordination;
     if (coordination.locked || coordination.recovery_required) throw new ProjectError('RECOVERY_REQUIRED', 'Inspect owner/recover the interrupted transaction before reading formal artifacts');
     requireCurrentState(inspected.state);
   }
+  if (request.operation === 'quality.check') return checkQuality(root);
   if (request.operation === 'project.validate' || request.operation === 'workflow.inspect') {
     const current = inspectProject(root); requireCurrentState(current.state); return current;
   }
@@ -120,7 +122,7 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
     return { proposed: migrate(current.state, root), path_files: Object.keys(migratePathFiles(current.state, root)), state_digest: current.state_digest, writes: false };
   }
   if (request.operation === 'project.recoverLock') { new ProjectStore(root).recoverLock(string(params.owner_token, 'owner_token')); return { recovered: true }; }
-  const operations = ['project.create', 'project.migrate', 'workflow.advance', 'path.record', 'path.branch', 'path.restore', 'figure.register', 'figure.offer', 'figure.select', 'figure.fallback'];
+  const operations = ['quality.record', 'project.create', 'project.migrate', 'workflow.advance', 'path.record', 'path.branch', 'path.restore', 'figure.register', 'figure.offer', 'figure.select', 'figure.fallback'];
   if (!operations.includes(request.operation)) throw new ProjectError('UNKNOWN_OPERATION', `Unknown operation: ${request.operation}`);
   const mutation: Mutation = { ...request, operation_id: string(request.operation_id, 'operation_id'), expected: request.expected! };
   return new ProjectStore(root).mutate(mutation, async current => {
@@ -131,6 +133,8 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
       const config = effectiveConfig(typeof params.workspace === 'string' ? resolve(params.workspace) : undefined, root, params);
       const jurisdiction = config.jurisdiction;
       const state = createInitialState({ topic, topicSlug: slug, jurisdiction: jurisdiction as 'CN' | 'US' | 'PCT', projectPath: '.' });
+      if (params.quality_gate !== undefined && typeof params.quality_gate !== 'boolean') throw new ProjectError('INVALID_INPUT', 'quality_gate must be boolean');
+      if (params.quality_gate) state.quality_gate = true;
       const files = {
         '.patent/state.json': json(state), '.brainstorm/path.json': json(createInitialPath(slug, topic)),
         '.patent/config.json': json(config),
@@ -150,7 +154,11 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
     requireCurrentState(current);
     const files: Record<string, string | null> = {};
     let data: unknown;
-    if (['figure.offer', 'figure.select', 'figure.fallback'].includes(request.operation)) {
+    if (request.operation === 'quality.record') {
+      const review = recordQuality(root, params, mutation.expected);
+      files[REVIEW] = review.content;
+      data = review.result;
+    } else if (['figure.offer', 'figure.select', 'figure.fallback'].includes(request.operation)) {
       const selected = figureSelectionMutation(root, request.operation, params, request.expected!);
       Object.assign(files, selected.files); data = selected.data;
     } else if (request.operation === 'workflow.advance') {
@@ -161,6 +169,15 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
         const file = projectFile(root, name);
         if (!existsSync(file)) throw new ProjectError('MISSING_FILE', `Missing artifact: ${name}`);
         if (!request.expected?.inputs?.[name]) throw new ProjectError('INVALID_INPUT', 'Each artifact needs an expected input digest');
+      }
+      if (current.quality_gate && [WorkflowStage.FINAL_REVIEW, WorkflowStage.DIAGRAM_FINAL, WorkflowStage.DONE].includes(target)) {
+        if (!existsSync(projectFile(root, REVIEW))) throw new ProjectError('INVALID_STATE', 'Record technical review before advancing');
+        const result = checkQuality(root);
+        if (result.status !== 'pass') throw new ProjectError('INVALID_STATE', result.status + ': ' + result.issues.join('; '));
+        for (const [name, hash] of Object.entries(result.inputs)) {
+          if (request.expected?.inputs?.[name] !== hash) throw new ProjectError('INVALID_INPUT', 'Quality input digest required: ' + name);
+        }
+        files[`.patent/quality/${request.operation_id}.json`] = json({ target, ...result });
       }
       if ([WorkflowStage.DRAFT, WorkflowStage.DONE].includes(target) && params.human_decision !== true) throw new ProjectError('INVALID_STATE', 'Human innovation selection/final acceptance required');
       if ([WorkflowStage.DIAGRAM_DRAFT, WorkflowStage.DIAGRAM_FINAL].includes(target)) {
@@ -198,9 +215,14 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
       if (!Object.values(WorkflowStage).includes(target) || !machine.canTransition(target)) throw new ProjectError('INVALID_STATE', `Illegal transition: ${current.current_stage} -> ${target}`);
       const completed = current.current_stage;
       machine.transition(target);
+      if (target === WorkflowStage.BRAINSTORM_R1 && completed !== WorkflowStage.RESEARCH && existsSync(projectFile(root, REVIEW))) {
+        files[REVIEW] = null;
+      }
       current.current_stage = target;
       current.stages[completed] = { status: 'completed', timestamp: new Date().toISOString(), artifacts };
-      current.stages[target] = { status: 'pending' };
+      for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) {
+        current.stages[stage] = { status: 'pending' };
+      }
       data = { current_stage: target };
     } else if (request.operation.startsWith('path.')) {
       const staged = await stagePath(root, async temp => {

@@ -92,6 +92,8 @@ Do not claim novelty verification from no search.
 ## Persist and resume
 
 Use the runtime's project.create with explicit project path and expected state absent.
+For a new full disclosure set params.quality_gate=true. At QA follow Technical review
+in references/capability-quality-gate.md and recheck before each final transition.
 Default workspace layout is `projects/{NN}-{topic_slug}`; choose an unused directory,
 and let exclusive creation reject conflicts. Respect a user's explicit project path.
 Do not write into an analyzed code repository unless it is the chosen output location.

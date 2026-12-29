@@ -209,3 +209,10 @@ Contributions are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md) or
 Licensed under [MIT](./LICENSE).
 
 *With thanks to the* [*LINUX DO Community*](https://linux.do/)
+
+## Technical evidence checks
+
+For new full disclosures the agent records technical checks internally. It flags
+missing evidence and can reopen design selection when a comparison fails.
+Existing projects keep their workflow. Human review remains necessary to check
+assumptions and evidence authenticity. No separate review file setup is required.

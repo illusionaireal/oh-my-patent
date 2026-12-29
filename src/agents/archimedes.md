@@ -201,7 +201,7 @@
    - 有真实计时交互时提供默认项并等待最多 30 秒，超时自动采用可执行本地默认项；
      无计时能力则告知默认项并立即继续，分别记录 timeout_default / immediate_default，
      不伪造用户确认。已有本地方案仍可执行时 mode=reuse，不重复询问；每图可不同。
-   - 新项目使用安装态脚本 --runtime 的 project.create 创建版本化状态。已有旧项目在
+   - 新项目使用安装态脚本 --runtime 的 project.create 创建版本化状态，新建完整交底项目传 params.quality_gate=true。已有旧项目在
      首次使用共享绘图运行时前先 project.migrate dry_run，说明结果并取得迁移确认。
      创建/迁移后，所有正式工作流/路径操作都使用同一 JSON 运行时（workflow.advance、
      path.record/query/branch/restore）；旧角色的 path/diagram CLI 示例不再作为写入接口。
@@ -272,6 +272,12 @@
       - 包含章节: 技术背景、技术方案、实施例、有益效果
    ```
 
+进入 QA 时按 quality-gate 的 Technical review 规范调用 quality.record 自动保存内部复核记录。不要要求用户管理 JSON、哈希或测试脚本。
+   先独立质疑最简替代方案和删除实验，再核实证据。使用安装态 --runtime 执行 quality.check，
+   读取 data.status。revise 补证或改稿，redesign 从 QA_LOOP 或 FINAL_REVIEW 回到
+   BRAINSTORM_R1 重新选型。DIAGRAM_FINAL 可先退回 QA_LOOP。只有 pass 才能进入
+   FINAL_REVIEW、DIAGRAM_FINAL 或 DONE，每次重新检查并将 data.inputs 合入 expected.inputs。
+   连续无新增问题不能代替检查或人工确认。
 7) 用 `task` 调用 `patent-disclosure-reviewer`，提问/挑刺（argue/QA）
    **输出**:
    ```

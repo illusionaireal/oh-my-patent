@@ -17,7 +17,9 @@ scope: a review-only or search-only artifact does not establish a ten-stage hist
 | DONE | Current artifacts, explicit human acceptance and honest limitations |
 
 Use existing legal feedback loops: BRAINSTORM_R1 -> RESEARCH, QA_LOOP -> DRAFT,
-FINAL_REVIEW -> QA_LOOP. Revisions invalidate affected reviews; do not retain a stale
+FINAL_REVIEW -> QA_LOOP, DIAGRAM_FINAL -> QA_LOOP.
+For disproven designs QA_LOOP or FINAL_REVIEW -> BRAINSTORM_R1 resets downstream
+stages and requires a fresh selection. See capability-quality-gate.md. Revisions invalidate affected reviews; do not retain a stale
 pass merely because the workflow state is later in the sequence. Save decisions in
 .brainstorm, artifacts in references/MAIN.md/figures, and formal state through runtime.
 

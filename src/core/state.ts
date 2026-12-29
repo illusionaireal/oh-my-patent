@@ -20,6 +20,7 @@ export interface PatentState {
   /** Absent only on explicitly unmigrated legacy projects. */
   schema_version?: 1;
   revision?: number;
+  quality_gate?: true;
   project: {
     path: string;
     topic: string;
@@ -77,6 +78,7 @@ export function validateState(state: unknown): { valid: boolean; errors: string[
 
   const s = state as Record<string, unknown>;
   if (s.schema_version !== undefined && s.schema_version !== 1) errors.push('Unsupported schema_version');
+  if (s.quality_gate !== undefined && s.quality_gate !== true) errors.push('Invalid quality gate');
   if (s.schema_version === 1 && (!Number.isSafeInteger(s.revision) || (s.revision as number) < 0)) errors.push('Invalid revision');
   if (s.schema_version === 1 && (s.project as Record<string, unknown> | undefined)?.path !== '.') errors.push('Versioned project.path must be relative root');
   if (s.schema_version === 1) {

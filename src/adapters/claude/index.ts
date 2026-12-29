@@ -374,6 +374,7 @@ export class ClaudeCodeAdapter implements ToolAdapter {
     lines.push('');
     lines.push('- QA_LOOP can transition back to DRAFT');
     lines.push('- FINAL_REVIEW can transition back to QA_LOOP');
+    lines.push('- QA_LOOP and FINAL_REVIEW may reopen BRAINSTORM_R1. DIAGRAM_FINAL may reopen QA_LOOP.');
     lines.push('- State is persisted in `<project>/.patent/state.json`');
     lines.push('');
 
