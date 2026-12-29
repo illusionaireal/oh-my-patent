@@ -272,7 +272,7 @@
       - 包含章节: 技术背景、技术方案、实施例、有益效果
    ```
 
-进入 QA 时按 quality-gate 的 Technical review 规范建立 references/quality.json。
+进入 QA 时按 quality-gate 的 Technical review 规范调用 quality.record 自动保存内部复核记录。不要要求用户管理 JSON、哈希或测试脚本。
    先独立质疑最简替代方案和删除实验，再核实证据。使用安装态 --runtime 执行 quality.check，
    读取 data.status。revise 补证或改稿，redesign 从 QA_LOOP 或 FINAL_REVIEW 回到
    BRAINSTORM_R1 重新选型。DIAGRAM_FINAL 可先退回 QA_LOOP。只有 pass 才能进入

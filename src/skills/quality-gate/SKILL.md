@@ -46,13 +46,13 @@ const score = checker.getScore(content);
 ## Technical review (runtime interface 1)
 
 The heading score above cannot establish technical validity. For new full projects
-pass `quality_gate: true` in project.create params. At QA save
-`references/quality.json` relative to the project, e.g.
+pass `quality_gate: true` in project.create params. At QA the agent calls the quality.record mutation using the normal operation ID,
+expected revision and expected.inputs for MAIN.md and every evidence file read.
+Never ask users to maintain hashes, JSON or test scripts. The runtime stores the
+review under .patent and returns data.result. Example params:
 
 ```json
 {
-  "version": 1,
-  "draft_sha256": "<SHA-256 of MAIN.md bytes>",
   "blockers": [],
   "checks": [{
     "claim": "total response within 100 ms",
@@ -60,7 +60,6 @@ pass `quality_gate: true` in project.create params. At QA save
     "removal": "removing batching removes wait but adds per-sample work",
     "evidence": "derived",
     "file": "references/timing.md",
-    "sha256": "<SHA-256 of timing.md bytes>",
     "kind": "ceiling",
     "unit": "ms",
     "parts": {"queue": 90, "service": 20},
@@ -74,7 +73,7 @@ issues as strings in blockers. The example deliberately fails (110 > 100).
 For each check compare a simpler alternative and removal of the mechanism.
 Use measured for actual observations with raw results and reproduction steps,
 derived for a documented calculation with explicit assumptions. Use pending if
-evidence is unavailable (omit file/hash and metric fields, expect revise).
+evidence is unavailable (omit file and metric fields, expect revise).
 Use a separate nonempty references/<slug>.md, .txt, .csv or .json file per
 evidence source. Use ASCII letters, digits, underscores and hyphens in slugs.
 Record lowercase SHA-256 hex digests. All parts must be nonnegative additive
@@ -90,7 +89,8 @@ Call the installed JSON runtime with
 Read data.status even when ok=true. revise requires evidence or drafting fixes.
 redesign requires reconsidering the route via BRAINSTORM_R1 from QA_LOOP or
 FINAL_REVIEW. From DIAGRAM_FINAL first reopen QA_LOOP. Retain prior files for
-audit, select again and refresh affected reviews. Recheck after each edit.
+audit, select again and refresh affected reviews. After each edit review the changed material and call quality.record again.
+A return to BRAINSTORM_R1 clears the active review.
 Only pass permits advancement to FINAL_REVIEW, DIAGRAM_FINAL or DONE on gated
 projects. Merge data.inputs into expected.inputs alongside other artifact hashes.
 Use the normal human approval and figure checks. Never edit state to bypass a gate.

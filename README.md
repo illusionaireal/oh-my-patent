@@ -212,9 +212,7 @@ Licensed under [MIT](./LICENSE).
 
 ## Technical evidence checks
 
-For new full disclosures the orchestrator requests `quality_gate: true` in
-`project.create` params. Existing projects and direct calls omitting that flag
-retain their prior behavior. See the [review format and runtime example](src/skills/quality-gate/SKILL.md#technical-review-runtime-interface-1).
-Run `npm run build && node scripts/benchmark-quality.mjs` for synthetic regression
-cases comparing heading scores with explicit evidence checks. These test rule
-behavior only. Reviewers must still check omissions and evidence authenticity.
+For new full disclosures the agent records technical checks internally. It flags
+missing evidence and can reopen design selection when a comparison fails.
+Existing projects keep their workflow. Human review remains necessary to check
+assumptions and evidence authenticity. No separate review file setup is required.

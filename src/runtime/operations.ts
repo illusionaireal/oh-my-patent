@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, win32, posix } from 'node:path';
 import { createInitialState, validateState, type PatentState } from '../core/state.js';
 import { ProjectStore, ProjectError, digest, inspectProject, json, projectFile, requireCurrentState, type Mutation, type WritePlan } from '../core/project-store.js';
-import { checkQuality } from '../core/quality.js';
+import { checkQuality, recordQuality, REVIEW } from '../core/quality.js';
 import { WorkflowMachine, WorkflowStage, WORKFLOW_STAGE_ORDER } from '../core/workflow.js';
 import { effectiveConfig } from '../core/project-config.js';
 import { createInitialPath, createInitialNode, isValidBrainstormNode } from '../core/brainstorm-path.js';
@@ -122,7 +122,7 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
     return { proposed: migrate(current.state, root), path_files: Object.keys(migratePathFiles(current.state, root)), state_digest: current.state_digest, writes: false };
   }
   if (request.operation === 'project.recoverLock') { new ProjectStore(root).recoverLock(string(params.owner_token, 'owner_token')); return { recovered: true }; }
-  const operations = ['project.create', 'project.migrate', 'workflow.advance', 'path.record', 'path.branch', 'path.restore', 'figure.register', 'figure.offer', 'figure.select', 'figure.fallback'];
+  const operations = ['quality.record', 'project.create', 'project.migrate', 'workflow.advance', 'path.record', 'path.branch', 'path.restore', 'figure.register', 'figure.offer', 'figure.select', 'figure.fallback'];
   if (!operations.includes(request.operation)) throw new ProjectError('UNKNOWN_OPERATION', `Unknown operation: ${request.operation}`);
   const mutation: Mutation = { ...request, operation_id: string(request.operation_id, 'operation_id'), expected: request.expected! };
   return new ProjectStore(root).mutate(mutation, async current => {
@@ -154,7 +154,11 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
     requireCurrentState(current);
     const files: Record<string, string | null> = {};
     let data: unknown;
-    if (['figure.offer', 'figure.select', 'figure.fallback'].includes(request.operation)) {
+    if (request.operation === 'quality.record') {
+      const review = recordQuality(root, params, mutation.expected);
+      files[REVIEW] = review.content;
+      data = review.result;
+    } else if (['figure.offer', 'figure.select', 'figure.fallback'].includes(request.operation)) {
       const selected = figureSelectionMutation(root, request.operation, params, request.expected!);
       Object.assign(files, selected.files); data = selected.data;
     } else if (request.operation === 'workflow.advance') {
@@ -167,6 +171,7 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
         if (!request.expected?.inputs?.[name]) throw new ProjectError('INVALID_INPUT', 'Each artifact needs an expected input digest');
       }
       if (current.quality_gate && [WorkflowStage.FINAL_REVIEW, WorkflowStage.DIAGRAM_FINAL, WorkflowStage.DONE].includes(target)) {
+        if (!existsSync(projectFile(root, REVIEW))) throw new ProjectError('INVALID_STATE', 'Record technical review before advancing');
         const result = checkQuality(root);
         if (result.status !== 'pass') throw new ProjectError('INVALID_STATE', result.status + ': ' + result.issues.join('; '));
         for (const [name, hash] of Object.entries(result.inputs)) {
@@ -210,6 +215,9 @@ export async function runOperation(request: RuntimeRequest): Promise<unknown> {
       if (!Object.values(WorkflowStage).includes(target) || !machine.canTransition(target)) throw new ProjectError('INVALID_STATE', `Illegal transition: ${current.current_stage} -> ${target}`);
       const completed = current.current_stage;
       machine.transition(target);
+      if (target === WorkflowStage.BRAINSTORM_R1 && completed !== WorkflowStage.RESEARCH && existsSync(projectFile(root, REVIEW))) {
+        files[REVIEW] = null;
+      }
       current.current_stage = target;
       current.stages[completed] = { status: 'completed', timestamp: new Date().toISOString(), artifacts };
       for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) {

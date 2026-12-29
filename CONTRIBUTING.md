@@ -654,3 +654,11 @@ By contributing, you agree that your contributions will be licensed under the MI
 ---
 
 Thank you for contributing to oh-my-patent! 🎉
+
+## Development-only technical review benchmark
+
+Run `npm run build && node scripts/benchmark-quality.mjs` from the source checkout.
+Eight synthetic scenarios check decisions on submitted data, without model calls.
+They do not measure end-to-end drafting quality. Keep experiments, fixtures and
+debug utilities out of shipped paths. After packaging, `npm run verify:artifacts`
+checks the actual plugin and standalone npm archives and the Skill ZIP.

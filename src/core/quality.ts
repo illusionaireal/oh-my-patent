@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { digest, projectFile, ProjectError } from './project-store.js';
+import { digest, json, projectFile, ProjectError, type Preconditions } from './project-store.js';
 
-const REVIEW = 'references/quality.json';
+export const REVIEW = '.patent/quality/active/review.json';
 type Fields = Record<string, unknown>;
 function fields(value: unknown): Fields {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ProjectError('INVALID_INPUT', 'Expected quality object');
@@ -17,7 +17,7 @@ function amount(value: unknown): number {
 }
 
 /** Recompute comparative claims from declared components. Evidence authenticity stays with reviewers. */
-export function checkQuality(root: string): {
+export function checkQuality(root: string, proposed?: Fields): {
   status: 'revise' | 'redesign' | 'pass';
   issues: string[];
   inputs: Record<string, string>;
@@ -31,7 +31,7 @@ export function checkQuality(root: string): {
     return bytes.toString('utf8');
   }
   const draft = load('MAIN.md');
-  const review = fields(JSON.parse(load(REVIEW)));
+  const review = proposed ?? fields(JSON.parse(load(REVIEW)));
   if (review.version !== 1) throw new ProjectError('INVALID_INPUT', 'Expected quality version 1');
   if (review.draft_sha256 !== inputs['MAIN.md']) issues.push('STALE_DRAFT');
   if (!Array.isArray(review.checks) || !review.checks.length) throw new ProjectError('INVALID_INPUT', 'Provide at least one quality check');
@@ -49,7 +49,7 @@ export function checkQuality(root: string): {
       throw new ProjectError('INVALID_INPUT', 'Evidence must be measured, derived or pending');
     }
     const file = label(check.file, 'evidence file');
-    if (!/^references\/[\w-]+\.(md|txt|csv|json)$/.test(file) || file === REVIEW) {
+    if (!/^references\/[\w-]+\.(md|txt|csv|json)$/.test(file)) {
       throw new ProjectError('INVALID_INPUT', 'Use a separate local evidence file in references/');
     }
     if (!load(file).trim() || check.sha256 !== inputs[file]) issue('STALE_EVIDENCE');
@@ -72,4 +72,24 @@ export function checkQuality(root: string): {
   }
   const stale = issues.some(i => /^(STALE_|CLAIM_NOT_FOUND)/.test(i));
   return { status: redesign && !stale ? 'redesign' : issues.length ? 'revise' : 'pass', issues, inputs };
+}
+
+/** Bind the agent's review to the exact draft and evidence read during QA. */
+export function recordQuality(root: string, params: Fields, expected: Preconditions) {
+  const inputs = expected.inputs ?? {};
+  if (!Array.isArray(params.checks)) throw new ProjectError('INVALID_INPUT', 'Provide checks');
+  const checks = params.checks.map(item => {
+    const check = fields(item);
+    if (check.evidence === 'pending') return check;
+    const file = label(check.file, 'evidence file');
+    return { ...check, sha256: inputs[file] };
+  });
+  const review = { version: 1, draft_sha256: inputs['MAIN.md'], checks, blockers: params.blockers };
+  const result = checkQuality(root, review);
+  for (const [name, hash] of Object.entries(result.inputs)) {
+    if (inputs[name] !== hash) throw new ProjectError('INVALID_INPUT', 'Missing reviewed input digest: ' + name);
+  }
+  const content = json(review);
+  result.inputs[REVIEW] = digest(content);
+  return { content, result };
 }

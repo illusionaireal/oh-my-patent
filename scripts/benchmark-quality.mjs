@@ -19,6 +19,7 @@ try {
     '## 具体实施方式','## 权利要求书','1. 采样','2. 存储','3. 输出','## 摘要','## 附图说明'].join('\n');
   put('MAIN.md', draft);
   const rows = [];
+  let revision = 0;
   for (const [scenario, wait, retained, expected] of [
     ['within bounds', 30, 50, 'pass'], ['inclusive deadline', 80, 70, 'pass'],
     ['queue delay', 90, 50, 'redesign'], ['retained data', 20, 90, 'redesign'],
@@ -27,12 +28,15 @@ try {
   ]) {
     const proof = JSON.stringify({ wait, retained, service: 20, index: 20 });
     const file = 'references/components.json';
-    put(file, scenario === 'changed evidence' ? '{}' : proof);
+    put(file, proof);
     const base = { claim, alternative: 'direct sampling', removal: 'no queue or index',
-      evidence: scenario === 'missing evidence' ? 'pending' : 'derived', file, sha256: digest(proof), reference: 100 };
-    put('references/quality.json', JSON.stringify({ version: 1, draft_sha256: digest(draft), blockers: [],
+      evidence: scenario === 'missing evidence' ? 'pending' : 'derived', file, reference: 100 };
+    await runOperation({ ...req, operation: 'quality.record', operation_id: 'case-' + revision,
+      expected: { revision: revision++, inputs: { 'MAIN.md': digest(draft), [file]: digest(proof) } },
+      params: { blockers: [],
       checks: [{ ...base, kind: 'ceiling', unit: 'ms', parts: { wait, service: 20 } },
-        { ...base, kind: 'lower', unit: 'bytes', parts: { retained, index: 20 } }] }));
+        { ...base, kind: 'lower', unit: 'bytes', parts: { retained, index: 20 } }] } });
+    if (scenario === 'changed evidence') put(file, '{}');
     const result = await runOperation({ ...req, operation: 'quality.check' });
     assert.equal(result.status, expected, scenario);
     rows.push({ scenario, structureScore: new QualityChecker().getScore(draft), status: result.status, expected });

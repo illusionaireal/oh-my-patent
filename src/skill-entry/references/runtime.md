@@ -17,6 +17,7 @@ input hashes. Keep the complete request when retrying; changed input needs a new
 | Operation | Parameters |
 | --- | --- |
 | version / doctor | No project required |
+| quality.record | mutation, checks and blockers, see capability-quality-gate.md |
 | quality.check | read-only assessment, see capability-quality-gate.md |
 | project.create | quality_gate boolean, topic, topic_slug, jurisdiction CN/US/PCT, outputLanguage auto/en/zh |
 | project.inspect | Raw state and digest, including unknown schemas |

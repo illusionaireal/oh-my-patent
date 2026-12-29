@@ -2335,7 +2335,7 @@ var ProjectStore = class {
 
 // src/core/quality.ts
 import { readFileSync as readFileSync2 } from "node:fs";
-var REVIEW = "references/quality.json";
+var REVIEW = ".patent/quality/active/review.json";
 function fields(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ProjectError("INVALID_INPUT", "Expected quality object");
   return value;
@@ -2348,7 +2348,7 @@ function amount(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new ProjectError("INVALID_INPUT", "Expected finite nonnegative amount");
   return value;
 }
-function checkQuality(root) {
+function checkQuality(root, proposed) {
   const inputs = {};
   const issues = [];
   let redesign = false;
@@ -2358,7 +2358,7 @@ function checkQuality(root) {
     return bytes.toString("utf8");
   }
   const draft = load2("MAIN.md");
-  const review = fields(JSON.parse(load2(REVIEW)));
+  const review = proposed ?? fields(JSON.parse(load2(REVIEW)));
   if (review.version !== 1) throw new ProjectError("INVALID_INPUT", "Expected quality version 1");
   if (review.draft_sha256 !== inputs["MAIN.md"]) issues.push("STALE_DRAFT");
   if (!Array.isArray(review.checks) || !review.checks.length) throw new ProjectError("INVALID_INPUT", "Provide at least one quality check");
@@ -2381,7 +2381,7 @@ function checkQuality(root) {
       throw new ProjectError("INVALID_INPUT", "Evidence must be measured, derived or pending");
     }
     const file = label(check.file, "evidence file");
-    if (!/^references\/[\w-]+\.(md|txt|csv|json)$/.test(file) || file === REVIEW) {
+    if (!/^references\/[\w-]+\.(md|txt|csv|json)$/.test(file)) {
       throw new ProjectError("INVALID_INPUT", "Use a separate local evidence file in references/");
     }
     if (!load2(file).trim() || check.sha256 !== inputs[file]) issue("STALE_EVIDENCE");
@@ -2404,6 +2404,24 @@ function checkQuality(root) {
   }
   const stale = issues.some((i) => /^(STALE_|CLAIM_NOT_FOUND)/.test(i));
   return { status: redesign && !stale ? "redesign" : issues.length ? "revise" : "pass", issues, inputs };
+}
+function recordQuality(root, params, expected) {
+  const inputs = expected.inputs ?? {};
+  if (!Array.isArray(params.checks)) throw new ProjectError("INVALID_INPUT", "Provide checks");
+  const checks = params.checks.map((item) => {
+    const check = fields(item);
+    if (check.evidence === "pending") return check;
+    const file = label(check.file, "evidence file");
+    return { ...check, sha256: inputs[file] };
+  });
+  const review = { version: 1, draft_sha256: inputs["MAIN.md"], checks, blockers: params.blockers };
+  const result = checkQuality(root, review);
+  for (const [name, hash] of Object.entries(result.inputs)) {
+    if (inputs[name] !== hash) throw new ProjectError("INVALID_INPUT", "Missing reviewed input digest: " + name);
+  }
+  const content = json(review);
+  result.inputs[REVIEW] = digest(content);
+  return { content, result };
 }
 
 // src/core/workflow.ts
@@ -3326,7 +3344,7 @@ async function runOperation(request) {
     new ProjectStore(root).recoverLock(string(params.owner_token, "owner_token"));
     return { recovered: true };
   }
-  const operations = ["project.create", "project.migrate", "workflow.advance", "path.record", "path.branch", "path.restore", "figure.register", "figure.offer", "figure.select", "figure.fallback"];
+  const operations = ["quality.record", "project.create", "project.migrate", "workflow.advance", "path.record", "path.branch", "path.restore", "figure.register", "figure.offer", "figure.select", "figure.fallback"];
   if (!operations.includes(request.operation)) throw new ProjectError("UNKNOWN_OPERATION", `Unknown operation: ${request.operation}`);
   const mutation = { ...request, operation_id: string(request.operation_id, "operation_id"), expected: request.expected };
   return new ProjectStore(root).mutate(mutation, async (current) => {
@@ -3365,7 +3383,11 @@ Evidence and technical details pending.
     requireCurrentState(current);
     const files = {};
     let data;
-    if (["figure.offer", "figure.select", "figure.fallback"].includes(request.operation)) {
+    if (request.operation === "quality.record") {
+      const review = recordQuality(root, params, mutation.expected);
+      files[REVIEW] = review.content;
+      data = review.result;
+    } else if (["figure.offer", "figure.select", "figure.fallback"].includes(request.operation)) {
       const selected = figureSelectionMutation(root, request.operation, params, request.expected);
       Object.assign(files, selected.files);
       data = selected.data;
@@ -3379,6 +3401,7 @@ Evidence and technical details pending.
         if (!request.expected?.inputs?.[name]) throw new ProjectError("INVALID_INPUT", "Each artifact needs an expected input digest");
       }
       if (current.quality_gate && ["FINAL_REVIEW" /* FINAL_REVIEW */, "DIAGRAM_FINAL" /* DIAGRAM_FINAL */, "DONE" /* DONE */].includes(target)) {
+        if (!existsSync5(projectFile(root, REVIEW))) throw new ProjectError("INVALID_STATE", "Record technical review before advancing");
         const result = checkQuality(root);
         if (result.status !== "pass") throw new ProjectError("INVALID_STATE", result.status + ": " + result.issues.join("; "));
         for (const [name, hash] of Object.entries(result.inputs)) {
@@ -3420,6 +3443,9 @@ Evidence and technical details pending.
       if (!Object.values(WorkflowStage).includes(target) || !machine.canTransition(target)) throw new ProjectError("INVALID_STATE", `Illegal transition: ${current.current_stage} -> ${target}`);
       const completed = current.current_stage;
       machine.transition(target);
+      if (target === "BRAINSTORM_R1" /* BRAINSTORM_R1 */ && completed !== "RESEARCH" /* RESEARCH */ && existsSync5(projectFile(root, REVIEW))) {
+        files[REVIEW] = null;
+      }
       current.current_stage = target;
       current.stages[completed] = { status: "completed", timestamp: (/* @__PURE__ */ new Date()).toISOString(), artifacts };
       for (const stage of WORKFLOW_STAGE_ORDER.slice(WORKFLOW_STAGE_ORDER.indexOf(target))) {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runOperation } from '../../src/runtime/operations.js';
@@ -22,31 +22,34 @@ async function fixture() {
   const proof = 'Batch wait plus sample processing. Include index and retained records.';
   put(file, proof);
   const base = { claim: draft, alternative: 'flat array', removal: 'no batch wait', evidence: 'derived',
-    file, sha256: digest(proof), kind: 'lower', unit: 'B', parts: { records: 64, index: 16 }, reference: 100 };
-  function review(checks: unknown[], blockers: string[] = []) {
-    put('references/quality.json', JSON.stringify({ version: 1, draft_sha256: digest(draft), checks, blockers }));
+    file, kind: 'lower', unit: 'B', parts: { records: 64, index: 16 }, reference: 100 };
+  async function review(checks: unknown[], blockers: string[] = []) {
+    const inputs = { 'MAIN.md': digest(draft), [file]: digest(proof) };
+    await runOperation({ ...req, operation: 'quality.record', operation_id: 'review' + ++id,
+      expected: { revision: inspectProject(project).state!.revision!, inputs }, params: { checks, blockers } });
   }
   const inspect = () => runOperation({ ...req, operation: 'quality.check' });
   let id = 0;
   function advance(target: string, all = true) {
-    const paths = all ? ['MAIN.md', file, 'references/quality.json'] : ['MAIN.md'];
+    const paths = all ? ['MAIN.md', file, '.patent/quality/active/review.json'] : ['MAIN.md'];
     const inputs = Object.fromEntries(paths.map(p => [p, digest(readFileSync(join(project, p)))]));
     return runOperation({ ...req, operation: 'workflow.advance', operation_id: 'step' + ++id,
       expected: { revision: inspectProject(project).state!.revision!, inputs },
       params: { target, artifacts: ['MAIN.md'], human_decision: true, figures_not_required: true } });
   }
-  review([base]);
+  for (const stage of ['RESEARCH','BRAINSTORM_R1','BRAINSTORM_R2','DRAFT','DIAGRAM_DRAFT','QA_LOOP']) await advance(stage, false);
+  await review([base]);
   return { project, put, base, review, inspect, advance };
 }
 
 it('detects retained state costs and pre-service waiting, blocks approval and reopens selection', async () => {
   const { project, base, review, inspect, advance } = await fixture();
-  review([{ ...base, reference: 64 }, { ...base, kind: 'ceiling', unit: 'ms', parts: { wait: 90, service: 20 }, reference: 100 }]);
+  await review([{ ...base, reference: 64 }, { ...base, kind: 'ceiling', unit: 'ms', parts: { wait: 90, service: 20 }, reference: 100 }]);
   await expect(inspect()).resolves.toMatchObject({ status: 'redesign', issues: [expect.stringContaining('80 vs 64'), expect.stringContaining('110 vs 100')] });
-  for (const stage of ['RESEARCH','BRAINSTORM_R1','BRAINSTORM_R2','DRAFT','DIAGRAM_DRAFT','QA_LOOP']) await advance(stage);
   await expect(advance('FINAL_REVIEW')).rejects.toThrow(/redesign/);
   await advance('BRAINSTORM_R1');
   const state = inspectProject(project).state!;
+  expect(existsSync(join(project, '.patent/quality/active/review.json'))).toBe(false);
   expect(state.current_stage).toBe('BRAINSTORM_R1');
   expect(state.stages.RESEARCH.status).toBe('completed');
   for (const key of ['BRAINSTORM_R2','DRAFT','DIAGRAM_DRAFT','QA_LOOP']) expect(state.stages[key].status).toBe('pending');
@@ -54,8 +57,7 @@ it('detects retained state costs and pre-service waiting, blocks approval and re
 
 it('requires evidence hashes and rechecks through final completion', async () => {
   const { base, review, advance, put, inspect } = await fixture();
-  review([{ ...base, kind: 'ceiling', reference: 80 }]);
-  for (const stage of ['RESEARCH','BRAINSTORM_R1','BRAINSTORM_R2','DRAFT','DIAGRAM_DRAFT','QA_LOOP']) await advance(stage);
+  await review([{ ...base, kind: 'ceiling', reference: 80 }]);
   await expect(advance('FINAL_REVIEW', false)).rejects.toThrow(/digest/);
   await advance('FINAL_REVIEW');
   await advance('DIAGRAM_FINAL');
@@ -68,12 +70,21 @@ it('requires evidence hashes and rechecks through final completion', async () =>
 
 it('separates missing proof from disproof and rejects invalid amounts and unsafe paths', async () => {
   const { base, review, inspect } = await fixture();
-  review([{ ...base, evidence: 'pending' }], ['missing comparison']);
+  await review([{ ...base, evidence: 'pending' }], ['missing comparison']);
   await expect(inspect()).resolves.toMatchObject({ status: 'revise', issues: expect.arrayContaining(['OPEN: missing comparison']) });
   for (const bad of [{ parts: { a: -1 } }, { file: '../model.md' }, { parts: {} }, { evidence: 'guess' }]) {
-    review([{ ...base, ...bad }]);
-    await expect(inspect()).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(review([{ ...base, ...bad }])).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   }
-  review([{ ...base, kind: 'qualitative', reason: 'trace shows order preserved' }]);
+  await review([{ ...base, kind: 'qualitative', reason: 'trace shows order preserved' }]);
   await expect(inspect()).resolves.toMatchObject({ status: 'pass' });
+});
+
+it('keeps review metadata private and rejects recording against changed evidence', async () => {
+  const { project, base, review, put, inspect } = await fixture();
+  expect(existsSync(join(project, 'references/quality.json'))).toBe(false);
+  await expect(inspect()).resolves.toMatchObject({ status: 'pass' });
+  const before = readFileSync(join(project, '.patent/quality/active/review.json'));
+  put(base.file, 'revised measurements');
+  await expect(review([base])).rejects.toMatchObject({ code: 'CONFLICT' });
+  expect(readFileSync(join(project, '.patent/quality/active/review.json'))).toEqual(before);
 });
